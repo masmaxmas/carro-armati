@@ -1,0 +1,333 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+  <meta charset="UTF-8">
+  <title>Carri Armati 3 Giocatori + 4 Bot (Vite speciali)</title>
+  <style>
+    body { margin: 0; background: #111; }
+    canvas { display: block; margin: auto; background: #333; }
+  </style>
+</head>
+<body>
+<canvas id="game" width="1000" height="700"></canvas>
+<script>
+const canvas = document.getElementById("game");
+const ctx = canvas.getContext("2d");
+
+let keys = {};
+document.addEventListener("keydown", e => keys[e.key] = true);
+document.addEventListener("keyup", e => keys[e.key] = false);
+
+class Tank {
+  constructor(x, y, color, controls, isBot=false, maxLives=3) {
+    this.startX = x;
+    this.startY = y;
+    this.color = color;
+    this.controls = controls;
+    this.isBot = isBot;
+    this.width = 40;
+    this.height = 30;
+    this.turnSpeed = 0.04;
+    this.maxSpeed = 2.5;
+    this.acceleration = 0.15;
+    this.friction = 0.05;
+    this.maxLives = maxLives;
+    this.reset();
+    this.score = 0;
+  }
+
+  reset() {
+    this.x = this.startX;
+    this.y = this.startY;
+    this.angle = 0;
+    this.speed = 0;
+    this.lastFireTime = 0;
+    this.lives = this.maxLives;
+    this.alive = true;
+    this.respawnDelay = 0;
+  }
+
+  getBounds() {
+    return {
+      x: this.x - this.width/2,
+      y: this.y - this.height/2,
+      width: this.width,
+      height: this.height
+    };
+  }
+
+  respawn(obstacles) {
+    let safe = false;
+    while (!safe) {
+      let newX = 100 + Math.random() * 800;
+      let newY = 100 + Math.random() * 500;
+      let newBounds = {x: newX-20, y: newY-15, width:40, height:30};
+      safe = !obstacles.some(obs =>
+        newBounds.x < obs.x + obs.width &&
+        newBounds.x + newBounds.width > obs.x &&
+        newBounds.y < obs.y + obs.height &&
+        newBounds.y + newBounds.height > obs.y
+      );
+      if (safe) {
+        this.x = newX;
+        this.y = newY;
+        this.angle = Math.random() * Math.PI*2;
+      }
+    }
+  }
+
+  update(obstacles, tanks, bullets) {
+    if (!this.alive) return;
+
+    if (this.respawnDelay > 0) {
+      this.respawnDelay -= 1;
+      return;
+    }
+
+    if (this.isBot) {
+      let nearest = null;
+      let minDist = Infinity;
+      for (let t of tanks) {
+        if (t !== this && t.alive) {
+          let dx = t.x - this.x;
+          let dy = t.y - this.y;
+          let dist = Math.sqrt(dx*dx + dy*dy);
+          if (dist < minDist) {
+            minDist = dist;
+            nearest = t;
+          }
+        }
+      }
+      if (nearest) {
+        let targetAngle = Math.atan2(nearest.x - this.x, this.y - nearest.y);
+        let diff = targetAngle - this.angle;
+        while (diff > Math.PI) diff -= 2*Math.PI;
+        while (diff < -Math.PI) diff += 2*Math.PI;
+        this.angle += diff * 0.003;
+        if (minDist > 200) {
+          this.speed += this.acceleration;
+        } else if (minDist < 100) {
+          this.speed -= this.acceleration;
+        }
+      }
+    } else {
+      if (keys[this.controls.up]) this.speed += this.acceleration;
+      if (keys[this.controls.down]) this.speed -= this.acceleration;
+      if (keys[this.controls.left]) this.angle -= this.turnSpeed;
+      if (keys[this.controls.right]) this.angle += this.turnSpeed;
+    }
+
+    if (this.speed > this.maxSpeed) this.speed = this.maxSpeed;
+    if (this.speed < -this.maxSpeed/2) this.speed = -this.maxSpeed/2;
+
+    if (this.speed > 0) this.speed -= this.friction;
+    if (this.speed < 0) this.speed += this.friction;
+    if (Math.abs(this.speed) < this.friction) this.speed = 0;
+
+    let newX = this.x + Math.sin(this.angle) * this.speed;
+    let newY = this.y - Math.cos(this.angle) * this.speed;
+
+    let newBounds = {
+      x: newX - this.width/2,
+      y: newY - this.height/2,
+      width: this.width,
+      height: this.height
+    };
+
+    let collision = obstacles.some(obs =>
+      newBounds.x < obs.x + obs.width &&
+      newBounds.x + newBounds.width > obs.x &&
+      newBounds.y < obs.y + obs.height &&
+      newBounds.y + newBounds.height > obs.y
+    );
+
+    let outOfBounds = newBounds.x < 0 || newBounds.y < 0 ||
+                      newBounds.x + newBounds.width > canvas.width ||
+                      newBounds.y + newBounds.height > canvas.height;
+
+    if (!collision && !outOfBounds) {
+      this.x = newX;
+      this.y = newY;
+    }
+
+    let now = Date.now();
+    if (now - this.lastFireTime > 1000) {
+      bullets.push(new Bullet(this.x + Math.sin(this.angle) * 25, this.y - Math.cos(this.angle) * 25, this.angle, this));
+      this.lastFireTime = now;
+    }
+  }
+
+  draw(ctx) {
+    if (!this.alive) return;
+    ctx.save();
+    ctx.translate(this.x, this.y);
+    ctx.rotate(this.angle);
+    ctx.fillStyle = this.color;
+    ctx.fillRect(-this.width/2, -this.height/2, this.width, this.height);
+    ctx.fillStyle = "black";
+    ctx.fillRect(-4, -this.height/2, 8, -15);
+    ctx.restore();
+  }
+}
+
+class Bullet {
+  constructor(x, y, angle, owner) {
+    this.x = x;
+    this.y = y;
+    this.angle = angle;
+    this.speed = 5;
+    this.radius = 4;
+    this.owner = owner;
+    this.dead = false;
+  }
+
+  update(obstacles, tanks, explosions) {
+    this.x += Math.sin(this.angle) * this.speed;
+    this.y -= Math.cos(this.angle) * this.speed;
+
+    for (let obs of obstacles) {
+      if (this.x > obs.x && this.x < obs.x + obs.width &&
+          this.y > obs.y && this.y < obs.y + obs.height) {
+        this.dead = true;
+        return;
+      }
+    }
+
+    for (let t of tanks) {
+      if (t === this.owner || !t.alive || t.respawnDelay>0) continue;
+      let b = t.getBounds();
+      if (this.x > b.x && this.x < b.x + b.width &&
+          this.y > b.y && this.y < b.y + b.height) {
+        t.lives -= 1;
+        this.dead = true;
+        explosions.push(new Explosion(t.x, t.y));
+        if (t.lives > 0) {
+          t.respawnDelay = 60;
+          t.respawn(obstacles);
+        } else {
+          t.alive = false;
+          this.owner.score += 1;
+          if (this.owner.lives < this.owner.maxLives) {
+            this.owner.lives += 1; // guadagna una vita
+          }
+        }
+      }
+    }
+
+    if (this.x < 0 || this.x > canvas.width || this.y < 0 || this.y > canvas.height) {
+      this.dead = true;
+    }
+  }
+
+  draw(ctx) {
+    ctx.fillStyle = "yellow";
+    ctx.beginPath();
+    ctx.arc(this.x, this.y, this.radius, 0, Math.PI*2);
+    ctx.fill();
+  }
+}
+
+class Obstacle {
+  constructor(x, y, width, height) {
+    this.x = x;
+    this.y = y;
+    this.width = width;
+    this.height = height;
+  }
+  draw(ctx) {
+    ctx.fillStyle = "gray";
+    ctx.fillRect(this.x, this.y, this.width, this.height);
+  }
+}
+
+class Explosion {
+  constructor(x, y) {
+    this.x = x;
+    this.y = y;
+    this.radius = 10;
+    this.life = 20;
+  }
+  update() {
+    this.radius += 2;
+    this.life -= 1;
+  }
+  draw(ctx) {
+    ctx.fillStyle = "orange";
+    ctx.beginPath();
+    ctx.arc(this.x, this.y, this.radius, 0, Math.PI*2);
+    ctx.fill();
+  }
+  get dead() {
+    return this.life <= 0;
+  }
+}
+
+let tanks = [
+  new Tank(150, 350, "red", {up:"ArrowUp",down:"ArrowDown",left:"ArrowLeft",right:"ArrowRight"}, false, 4),
+  new Tank(850, 350, "blue", {up:"w",down:"s",left:"a",right:"d"}, false, 3),
+  new Tank(500, 600, "green", {up:"i",down:"k",left:"j",right:"l"}, false, 4),
+  new Tank(500, 100, "purple", {}, true, 3),
+  new Tank(200, 200, "yellow", {}, true, 3),
+  new Tank(800, 200, "orange", {}, true, 3),
+  new Tank(500, 500, "pink", {}, true, 3)
+];
+
+let bullets = [];
+let explosions = [];
+let obstacles = [
+  new Obstacle(400, 100, 200, 20),
+  new Obstacle(300, 250, 150, 20),
+  new Obstacle(600, 250, 150, 20),
+  new Obstacle(450, 400, 100, 20),
+  new Obstacle(200, 500, 200, 20),
+  new Obstacle(600, 500, 200, 20)
+];
+
+let restartTimer = 0;
+
+function drawHUD() {
+  ctx.fillStyle = "white";
+  ctx.font = "16px Arial";
+  let y = 20;
+  for (let t of tanks) {
+    ctx.fillStyle = t.color;
+    ctx.fillText(`${t.color}: ${t.lives} vite | ${t.score} punti`, 20, y);
+    y += 20;
+  }
+}
+
+function checkRoundEnd() {
+  let aliveCount = tanks.filter(t => t.alive).length;
+  if (aliveCount <= 1 && restartTimer === 0) {
+    restartTimer = 120;
+  }
+  if (restartTimer > 0) {
+    restartTimer -= 1;
+    if (restartTimer === 0) {
+      for (let t of tanks) t.reset();
+      bullets = [];
+      explosions = [];
+    }
+  }
+}
+
+function gameLoop() {
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+  for (let obs of obstacles) obs.draw(ctx);
+  for (let t of tanks) t.update(obstacles, tanks, bullets);
+  for (let t of tanks) t.draw(ctx);
+  for (let b of bullets) b.update(obstacles, tanks, explosions);
+  bullets = bullets.filter(b => !b.dead);
+  for (let b of bullets) b.draw(ctx);
+  for (let e of explosions) e.update();
+  explosions = explosions.filter(e => !e.dead);
+  for (let e of explosions) e.draw(ctx);
+  drawHUD();
+  checkRoundEnd();
+  requestAnimationFrame(gameLoop);
+}
+
+gameLoop();
+</script>
+</body>
+</html>
